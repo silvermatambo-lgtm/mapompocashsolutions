@@ -1,0 +1,8 @@
+{
+  "name": "mapompo-cash-solutions",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "pg": "8.16.3"
+  }
+}
