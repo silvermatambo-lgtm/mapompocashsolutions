@@ -2,6 +2,7 @@ const {Pool}=require('pg');
 const {randomBytes,randomUUID,createHash,scryptSync,timingSafeEqual}=require('node:crypto');
 const pool=process.env.MAPOMPO_DATABASE_URL?new Pool({connectionString:process.env.MAPOMPO_DATABASE_URL,max:2,connectionTimeoutMillis:8000}):null;
 const hash=s=>createHash('sha256').update(s).digest('hex');
+const sessionHash=s=>hash(process.env.MAPOMPO_MANAGER_HASH+':'+s);
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const kinds=['loan','salary','payroll','repayment'];
 function str(v,max=150,required=true){if(typeof v!=='string')throw fail(400,'Invalid text field');v=v.trim();if((required&&!v)||v.length>max)throw fail(400,'Complete all required fields within the allowed length.');return v;}
@@ -15,7 +16,7 @@ if(kind==='salary'){const gross=num(d.gross),net=num(d.net);if(net>gross)throw f
 if(kind==='payroll'){const gross=num(d.gross),deductions=num(d.deductions);if(deductions>gross)throw fail(400,'Deductions cannot exceed gross pay.');return {name,employeeRef:str(d.employeeRef,80),period:str(d.period,80),date:date(d.date),gross,deductions,net:Math.round((gross-deductions)*100)/100,status:one(d.status,['Draft','Scheduled','Paid']),notes:str(d.notes||'',500,false)};}
 return {loanId:id(d.loanId),amount:num(d.amount,0.01),date:date(d.date),reference:str(d.reference,100),notes:str(d.notes||'',500,false)};}
 function cookie(res,value,max){res.setHeader('Set-Cookie','__Host-mapompo='+value+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+max);}
-async function session(req){const m=(req.headers.cookie||'').match(/(?:^|; )__Host-mapompo=([a-f0-9]{64})(?:;|$)/);if(!m)return null;const token=hash(m[1]);const r=await pool.query('SELECT token_hash FROM manager_sessions WHERE token_hash=$1 AND expires_at>now()',[token]);return r.rowCount?token:null;}
+async function session(req){const m=(req.headers.cookie||'').match(/(?:^|; )__Host-mapompo=([a-f0-9]{64})(?:;|$)/);if(!m)return null;const token=sessionHash(m[1]);const r=await pool.query('SELECT token_hash FROM manager_sessions WHERE token_hash=$1 AND expires_at>now()',[token]);return r.rowCount?token:null;}
 module.exports=async(req,res)=>{
 res.setHeader('Cache-Control','private, no-store, max-age=0');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Robots-Tag','noindex, nofollow');
 const out=(status,body)=>res.status(status).json(body);
@@ -34,12 +35,12 @@ const password=typeof b.password==='string'&&b.password.length<=256?b.password:'
 const candidate=scryptSync(password,salt,32);
 if(b.username!=='manager'||expected.length!==32||!timingSafeEqual(candidate,expected))return out(401,{error:'Invalid manager credentials'});
 const token=randomBytes(32).toString('hex');
-await pool.query("INSERT INTO manager_sessions(token_hash,expires_at) VALUES($1,now()+interval '8 hours')",[hash(token)]);
+await pool.query("INSERT INTO manager_sessions(token_hash,expires_at) VALUES($1,now()+interval '8 hours')",[sessionHash(token)]);
 await pool.query('INSERT INTO manager_audit(action) VALUES($1)',['Manager login']);
 cookie(res,token,28800);return out(200,{ok:true});}
 const token=await session(req);if(!token)return out(401,{error:'Manager login required'});
 if(b.action==='logout'){await pool.query('DELETE FROM manager_sessions WHERE token_hash=$1',[token]);cookie(res,'',0);return out(200,{ok:true});}
-if(b.action==='list'){const records=await pool.query('SELECT id,kind,data,created_at,updated_at FROM manager_records ORDER BY created_at DESC');const audit=await pool.query('SELECT action,kind,record_id,detail,created_at FROM manager_audit ORDER BY id DESC LIMIT 100');return out(200,{records:records.rows,audit:audit.rows});}
+if(b.action==='list'){const records=await pool.query('SELECT id,kind,data,created_at,updated_at FROM manager_records ORDER BY created_at DESC');const audit=await pool.query('SELECT action,kind,record_id,detail,created_at FROM manager_audit ORDER BY id DESC LIMIT 100');return out(200,{records:records.rows,audit:audit.rows,avatar:process.env.MAPOMPO_MANAGER_AVATAR?'data:image/webp;base64,'+process.env.MAPOMPO_MANAGER_AVATAR:null});}
 if(b.action==='save'){
 const kind=one(b.kind,kinds),data=clean(kind,b.data),recordId=b.id?id(b.id):randomUUID();const client=await pool.connect();
 try{await client.query('BEGIN');
